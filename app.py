@@ -7,34 +7,39 @@ import io
 import base64
 
 app = Flask(__name__)
-app.secret_key = 'clave_secreta_cecyplanner_2026'
-# Duración de la sesión cuando el usuario activa "Recordar inicio de sesión"
+app.secret_key = os.getenv('SECRET_KEY', 'clave_secreta_cecyplanner_2026')
 app.permanent_session_lifetime = timedelta(days=30)
 
-# Contraseña general de docentes para autenticación del portal
-CLAVE_ACCESO_DOCENTE = 'docente123'
+CLAVE_ACCESO_DOCENTE = os.getenv('CLAVE_ACCESO_DOCENTE', 'docente123')
+
 
 def get_db_connection():
-    # Si detecta que estamos en Vercel (leyendo las variables de Aiven), se conecta a la nube con SSL
     if os.getenv('DB_HOST'):
+        ssl_config = {"fake_flag_to_enable_ssl": True}
+        ca_cert = os.getenv('DB_SSL_CA')
+        if ca_cert:
+            ssl_config = {"ca": ca_cert}
+
         return pymysql.connect(
             host=os.getenv('DB_HOST'),
             user=os.getenv('DB_USER', 'avnadmin'),
             password=os.getenv('DB_PASSWORD'),
             database=os.getenv('DB_NAME', 'defaultdb'),
-            port=int(os.getenv('DB_PORT', 26445)),
-            ssl={"fake_flag_to_enable_ssl": True},
-            cursorclass=pymysql.cursors.DictCursor
+            port=int(os.getenv('DB_PORT', 21687)),
+            ssl=ssl_config,
+            cursorclass=pymysql.cursors.DictCursor,
+            connect_timeout=10
         )
-    else:
-        # Si estás programando en tu compu localmente, usa tu base de datos de XAMPP/MySQL local
-        return pymysql.connect(
-            host='localhost',
-            user='root',
-            password='Deluna182809',
-            database='cecyplanner_db',
-            cursorclass=pymysql.cursors.DictCursor
-        )
+
+    return pymysql.connect(
+        host=os.getenv('LOCAL_DB_HOST', 'localhost'),
+        user=os.getenv('LOCAL_DB_USER', 'root'),
+        password=os.getenv('LOCAL_DB_PASSWORD', 'Deluna182809'),
+        database=os.getenv('LOCAL_DB_NAME', 'cecyplanner_db'),
+        port=int(os.getenv('LOCAL_DB_PORT', 3306)),
+        cursorclass=pymysql.cursors.DictCursor
+    )
+
 
 QR_FOLDER = os.path.join(app.root_path, 'static', 'qrs')
 try:
@@ -69,16 +74,15 @@ def login():
                     session['semestre'] = usuario.get('semestre', '')
                     session['recordada'] = remember
                     return redirect(url_for('home'))
-                else:
-                    return render_template(
-                        'login.html',
-                        error='Matrícula o contraseña incorrectas.',
-                        active_tab='login'
-                    )
+
+                return render_template(
+                    'login.html',
+                    error='Matrícula o contraseña incorrectas.',
+                    active_tab='login'
+                )
         finally:
             conn.close()
 
-    # Si ya tiene una sesión activa (por ejemplo, guardada por 30 días), entra directo
     if 'usuario_id' in session:
         return redirect(url_for('home'))
 
@@ -90,8 +94,8 @@ def register():
     nombre_completo = request.form.get('nombre_completo', '').strip()
     matricula = request.form.get('matricula', '').strip()
     email = request.form.get('email', '').strip().lower()
-    carrera = request.form.get('carrera')
-    semestre = request.form.get('semestre')
+    carrera = request.form.get('carrera', '').strip()
+    semestre = request.form.get('semestre', '').strip()
     password = request.form.get('password', '').strip()
     remember = request.form.get('remember_register') == 'on'
 
@@ -102,11 +106,18 @@ def register():
             active_tab='register'
         )
 
+    if not all([nombre_completo, matricula, carrera, semestre, password]):
+        return render_template(
+            'login.html',
+            error='Completa todos los campos obligatorios para registrarte.',
+            active_tab='register'
+        )
+
     conn = get_db_connection()
     try:
         with conn.cursor() as cursor:
             cursor.execute(
-                "SELECT * FROM usuarios WHERE matricula = %s OR email = %s",
+                "SELECT id FROM usuarios WHERE matricula = %s OR email = %s",
                 (matricula, email)
             )
             if cursor.fetchone():
@@ -117,7 +128,7 @@ def register():
                 )
 
             cursor.execute(
-                """INSERT INTO usuarios (matricula, email, password, nombre_completo, carrera, semestre) 
+                """INSERT INTO usuarios (matricula, email, password, nombre_completo, carrera, semestre)
                    VALUES (%s, %s, %s, %s, %s, %s)""",
                 (matricula, email, password, nombre_completo, carrera, semestre)
             )
@@ -135,6 +146,13 @@ def register():
             session['qr_path'] = ''
             session['recordada'] = remember
             return redirect(url_for('home'))
+    except pymysql.MySQLError as err:
+        conn.rollback()
+        return render_template(
+            'login.html',
+            error=f'Error de base de datos al registrar: {err.args[1] if len(err.args) > 1 else err}',
+            active_tab='register'
+        ), 500
     finally:
         conn.close()
 
@@ -241,7 +259,7 @@ def alta_tarea():
     if 'usuario_id' not in session:
         return jsonify({'error': 'No autorizado'}), 401
 
-    data = request.json
+    data = request.json or {}
     conn = get_db_connection()
     try:
         with conn.cursor() as cursor:
@@ -264,12 +282,12 @@ def cambio_tarea(tarea_id):
     if 'usuario_id' not in session:
         return jsonify({'error': 'No autorizado'}), 401
 
-    data = request.json
+    data = request.json or {}
     conn = get_db_connection()
     try:
         with conn.cursor() as cursor:
             cursor.execute(
-                """UPDATE tareas 
+                """UPDATE tareas
                    SET subject=%s, title=%s, `desc`=%s, dueDate=%s, dueTime=%s, priority=%s, status=%s
                    WHERE id=%s AND usuario_id=%s""",
                 (
@@ -454,7 +472,7 @@ def perfil_maestro(usuario_id):
                 <span style="font-size: 11px; color: #64748b;">{fecha_str}</span>
             </div>
             <p style="color: #475569; margin-bottom: 10px;">{r['comentario']}</p>
-            
+
             <div id="edit-form-{r['id']}" style="display: none; background: #f8fafc; padding: 12px; border-radius: 8px; border: 1px solid #cbd5e1; margin-bottom: 10px;">
                 <form method="POST">
                     <input type="hidden" name="editar_reporte" value="1">
