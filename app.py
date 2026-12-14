@@ -1,10 +1,10 @@
-import os
-import qrcode
-from datetime import timedelta
-from flask import Flask, render_template, request, redirect, url_for, session, jsonify
-import pymysql
-import io
 import base64
+from datetime import timedelta
+import io
+import os
+from flask import Flask, jsonify, redirect, render_template, request, session, url_for
+import pymysql
+import qrcode
 
 app = Flask(__name__)
 app.secret_key = os.getenv('SECRET_KEY', 'clave_secreta_cecyplanner_2026')
@@ -14,14 +14,16 @@ CLAVE_ACCESO_DOCENTE = os.getenv('CLAVE_ACCESO_DOCENTE', 'docente123')
 
 
 def get_db_connection():
-    if os.getenv('DB_HOST'):
+    db_host = os.getenv('DB_HOST')
+
+    if db_host:
         ssl_config = {"fake_flag_to_enable_ssl": True}
         ca_cert = os.getenv('DB_SSL_CA')
         if ca_cert:
             ssl_config = {"ca": ca_cert}
 
         return pymysql.connect(
-            host=os.getenv('DB_HOST'),
+            host=db_host,
             user=os.getenv('DB_USER', 'avnadmin'),
             password=os.getenv('DB_PASSWORD'),
             database=os.getenv('DB_NAME', 'defaultdb'),
@@ -29,6 +31,11 @@ def get_db_connection():
             ssl=ssl_config,
             cursorclass=pymysql.cursors.DictCursor,
             connect_timeout=10
+        )
+
+    if os.getenv('VERCEL'):
+        raise RuntimeError(
+            "Falta configurar DB_HOST en las Environment Variables de Vercel."
         )
 
     return pymysql.connect(
